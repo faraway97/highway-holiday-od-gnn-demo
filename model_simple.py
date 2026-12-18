@@ -136,11 +136,17 @@ class SimpleHighwayODGNN(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-        # 4. 基准头 + 出口总量修正与入口占比分层输出
+        # 4. 基准头 + 出口总量修正与入口占比分层输出（零初始化残差，训练更稳）
         self.prior_head = nn.Linear(hidden_dim * 3, 1)
         self.dest_delta = nn.Linear(hidden_dim * 2, 1)
         self.share_delta = nn.Linear(hidden_dim * 3, 1)
-        self.scale_param = nn.Parameter(torch.tensor(0.2))
+        nn.init.zeros_(self.prior_head.weight)
+        nn.init.zeros_(self.prior_head.bias)
+        nn.init.zeros_(self.dest_delta.weight)
+        nn.init.zeros_(self.dest_delta.bias)
+        nn.init.zeros_(self.share_delta.weight)
+        nn.init.zeros_(self.share_delta.bias)
+        self.scale_param = nn.Parameter(torch.tensor(0.25))
 
     def forward(
         self,
@@ -163,8 +169,9 @@ class SimpleHighwayODGNN(nn.Module):
         hol_feat = is_holiday[:, None, :].expand(B, E, 1)
         h_od = self.od_enc(torch.cat([od_hist.transpose(1, 2), hol_feat], dim=-1))  # (B, E, D)
 
-        # 路侧双轨因果编码
-        x_sec = self.sec_in(torch.stack([sec_flow * sec_mask, sec_mask], dim=-1))  # (B, T_sec, N, D)
+        # 路侧双轨因果编码（输入限幅，降低极端误报尖峰影响）
+        sec_clipped = sec_flow.clamp(-4.0, 8.0) * sec_mask
+        x_sec = self.sec_in(torch.stack([sec_clipped, sec_mask], dim=-1))  # (B, T_sec, N, D)
         x_flat = x_sec.permute(0, 2, 3, 1).reshape(B * N, -1, T_sec)
 
         u_loc = F.silu(self.track_a(x_flat)).reshape(B, N, -1, T_sec).permute(0, 3, 1, 2)  # (B, T_sec, N, D)
